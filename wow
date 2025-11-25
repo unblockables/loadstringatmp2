@@ -1,0 +1,1155 @@
+--// Max's Hub v10.24 - RUNTIME SAFETY FIX
+--// FIX: Added safety checks to SwitchTab to prevent the "attempt to index nil" error when the GUI is still initializing.
+
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local UIS = game:GetService("UserInputService")
+local TweenService = game:GetService("TweenService")
+local Workspace = game:GetService("Workspace") 
+local player = Players.LocalPlayer
+local mouse = player:GetMouse()
+local Camera = Workspace.CurrentCamera
+
+-- =================================================================
+-- 	SETTINGS
+-- =================================================================
+
+-- CONFIGURABLE SETTINGS
+local AimbotEnabled = false 
+local TriggerBotEnabled = false
+local ESPEnabled = false
+local WeaponESPEnabled = false
+local AimKeyHeld = false
+local FlightEnabled = false
+local NoClipEnabled = false
+local WallCheckEnabled = true
+local FlySpeed = 20
+local FOV = 90
+local SensitiveSpeed = 0.08
+local SpeedValues = {0.01, 0.03, 0.08, 0.12, 1.2}
+local CorrectKey = "Max"
+
+-- NEW SETTINGS
+local CustomSpeed = 16 
+local TargetPart = "Head" 
+local SpeedBuffer = 1.0 
+local DAMPING_FACTOR = 0.01 
+local SNIPER_DELAY = 0.5 
+local SNIPER_KEYWORD = "Sniper" 
+
+-- COLORS (Unchanged)
+local BG = Color3.fromRGB(25, 22, 28)
+local PanelCol = Color3.fromRGB(35, 32, 40)
+local Accent = Color3.fromRGB(138, 43, 226)
+local AccentDark = Color3.fromRGB(100, 30, 170)
+local TextC = Color3.fromRGB(230, 230, 230)
+local TextGray = Color3.fromRGB(150, 150, 160)
+local ESPColor = Color3.fromRGB(138, 43, 226)
+local Red = Color3.fromRGB(231, 76, 60)
+local WeaponESPColor = Color3.fromRGB(255, 255, 0)
+
+-- GUI OBJECTS
+local Main = Instance.new("Frame")
+local TabContainer = Instance.new("Frame")
+local ContentContainer = Instance.new("Frame")
+local AimPage = Instance.new("Frame")
+local VisualsPage = Instance.new("Frame")
+local PlayerPage = Instance.new("Frame")
+local Draw = Drawing.new("Circle")
+local ESPHighlights = {}
+local WeaponGUIs = {}
+local currentTab = "AIM" 
+
+-- Two separate ScreenGuis
+local MainGui = Instance.new("ScreenGui")
+local KeyGui = Instance.new("ScreenGui")
+
+-- Flight Control Variables
+local isFlying = false
+local flyVector = Vector3.new()
+local flyTween
+
+-- Trigger Bot Firing State
+local isFiringScheduled = false 
+
+-- INPUT BYPASS VARIABLES
+local clickDownPosition = nil
+local clickBeganButton = nil
+
+-- Declare Tabs table here to ensure it is always accessible 
+local Tabs = {} 
+
+-- =================================================================
+-- 	UTILITY FUNCTIONS
+-- =================================================================
+
+local function IsSniperEquipped()
+    local char = player.Character
+    if char then
+        local tool = char:FindFirstChildOfClass("Tool")
+        if tool and string.find(tool.Name, SNIPER_KEYWORD, 1, true) then
+            return true
+        end
+    end
+    return false
+end
+
+local function SetCollisions(isNoClip)
+    local character = player.Character
+    if not character then return end
+    local root = character:FindFirstChild("HumanoidRootPart")
+    if root then root.CanCollide = not isNoClip end
+    local parts = character:GetChildren()
+    for _, part in ipairs(parts) do
+        if part:IsA("BasePart") and part.Name ~= "HumanoidRootPart" then
+            part.CanCollide = not isNoClip
+        end
+    end
+    if not isNoClip and root then
+        task.wait(0.05)
+        root.CFrame = root.CFrame + Vector3.new(0, 0.1, 0)
+    end
+end
+
+local function ClearEverything()
+	AimbotEnabled = false
+    TriggerBotEnabled = false
+	ESPEnabled = false
+	NoClipEnabled = false
+    WeaponESPEnabled = false
+	FlightEnabled = false
+	isFlying = false
+	Draw.Visible = false
+
+    local char = player.Character
+    if char and char:FindFirstChild("Humanoid") then
+        char.Humanoid.WalkSpeed = 16
+    end
+    CustomSpeed = 16 
+
+	-- Reset features
+    SetCollisions(false)
+	if player.Character and player.Character:FindFirstChild("HumanoidRootPart") and player.Character:FindFirstChild("Humanoid") then
+		player.Character.Humanoid.PlatformStand = false
+		player.Character.HumanoidRootPart.Anchored = false
+	end
+
+	-- Cleanup ESPs
+	for _,v in ipairs(ESPHighlights) do if v and v.Parent then v:Destroy() end end
+	table.clear(ESPHighlights)
+    
+	-- Cleanup Weapon GUIs
+    for _,v in pairs(WeaponGUIs) do if v and v.Parent then v:Destroy() end end
+    table.clear(WeaponGUIs)
+
+    if Main then
+        Main.Active = false
+        Main.Draggable = false
+    end
+
+	if MainGui and MainGui.Parent then MainGui:Destroy() end
+	if KeyGui and KeyGui.Parent then KeyGui:Destroy() end
+end
+
+-- FIX APPLIED HERE (Line 148 in old script)
+local function SwitchTab(tabsTable, tabName)
+    -- *** SAFETY CHECK ADDED ***
+    if not tabsTable or not tabsTable[tabName] then return end 
+    -- *** END SAFETY CHECK ***
+
+    if tabName == currentTab then return end
+    
+    local oldData = tabsTable[currentTab]
+    local newData = tabsTable[tabName]
+
+    if not oldData or not newData then
+        return
+    end
+
+    -- Visually turn off the old tab
+    oldData.Page.Visible = false
+    TweenService:Create(oldData.Button, TweenInfo.new(0.2), {BackgroundColor3 = PanelCol, TextColor3 = TextGray}):Play()
+    
+    -- Visually turn on the new tab
+    newData.Page.Position = UDim2.new(0, 0, 0, 0)
+    newData.Page.Visible = true
+    TweenService:Create(newData.Button, TweenInfo.new(0.2), {BackgroundColor3 = Accent, TextColor3 = TextC}):Play()
+    
+    currentTab = tabName
+    
+    if Main.Visible then
+        if currentTab == "AIM" and AimbotEnabled then
+            Draw.Visible = true
+        else
+            Draw.Visible = false
+        end
+    end
+end
+
+-- Function to create the Weapon ESP BillboardGui
+local function CreateWeaponGui(character)
+    local root = character:FindFirstChild("HumanoidRootPart")
+    if not root then return end
+    
+    local billboard = Instance.new("BillboardGui")
+    billboard.Size = UDim2.new(0, 150, 0, 30)
+    billboard.AlwaysOnTop = true
+    billboard.ExtentsOffset = Vector3.new(0, 4, 0)
+    billboard.StudsOffset = Vector3.new(0, character:GetExtentsSize().Y / 2 + 1, 0)
+    billboard.Adornee = root
+    billboard.MaxDistance = 100
+    billboard.Parent = character
+    
+    local textLabel = Instance.new("TextLabel")
+    textLabel.Name = "WeaponText"
+    textLabel.Size = UDim2.new(1, 0, 1, 0)
+    textLabel.BackgroundTransparency = 1
+    textLabel.TextColor3 = WeaponESPColor
+    textLabel.TextScaled = true
+    textLabel.Font = Enum.Font.GothamBold
+    textLabel.Text = "Weapon"
+    textLabel.Parent = billboard
+    
+    WeaponGUIs[character] = billboard
+    return billboard
+end
+
+
+-- =================================================================
+-- 	GUI HELPER FUNCTIONS
+-- =================================================================
+
+-- NEW Click Detection Bypass function
+local function DetectClickBypass(tabsTable, button)
+    return function()
+        SwitchTab(tabsTable, button.Name) 
+    end
+end
+
+local function CreateTabButton(text)
+	local btn = Instance.new("TextButton")
+	btn.Name = text
+	btn.Size = UDim2.new(0, 110, 1, 0)
+	btn.Text = string.upper(text)
+	btn.BackgroundColor3 = PanelCol
+	btn.TextColor3 = TextGray
+	btn.TextSize = 16
+	btn.Font = Enum.Font.GothamBold
+	btn.AutoButtonColor = false
+	btn.Parent = TabContainer
+    btn.ZIndex = 5 
+	Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 6)
+    
+    -- MOUSE ENTER/LEAVE (Kept for visual feedback)
+	btn.MouseEnter:Connect(function() if currentTab ~= text then TweenService:Create(btn, TweenInfo.new(0.2), {BackgroundColor3 = BG}):Play() end end)
+	btn.MouseLeave:Connect(function() if currentTab ~= text then TweenService:Create(btn, TweenInfo.new(0.2), {BackgroundColor3 = PanelCol}):Play() end end)
+    
+	return btn
+end
+
+local function CreateToggle(parent, text, default, callback)
+	local container = Instance.new("Frame")
+	container.Size = UDim2.new(1, 0, 0, 40)
+	container.BackgroundTransparency = 1
+	container.Parent = parent
+	local label = Instance.new("TextLabel")
+	label.Text = text
+	label.Size = UDim2.new(0.7, -10, 1, 0)
+	label.BackgroundTransparency = 1
+	label.TextColor3 = TextC
+	label.TextSize = 18
+	label.Font = Enum.Font.Gotham
+	label.TextXAlignment = Enum.TextXAlignment.Left
+	label.Parent = container
+	local toggleBtn = Instance.new("TextButton")
+	toggleBtn.Name = "Toggle"
+	toggleBtn.Size = UDim2.new(0.3, 0, 0, 28)
+	toggleBtn.Position = UDim2.new(0.7, 0, 0.5, -14)
+	toggleBtn.BackgroundColor3 = BG
+	toggleBtn.Text = ""
+	toggleBtn.Parent = container
+	local toggleCorner = Instance.new("UICorner", toggleBtn)
+	toggleCorner.CornerRadius = UDim.new(1, 0)
+	local toggleKnob = Instance.new("Frame")
+	toggleKnob.Name = "Knob"
+	toggleKnob.Size = UDim2.new(0, 22, 0, 22)
+	toggleKnob.Position = UDim2.new(0, 3, 0.5, -11)
+	toggleKnob.BackgroundColor3 = TextGray
+	toggleKnob.BorderSizePixel = 0
+	toggleKnob.Parent = toggleBtn
+	Instance.new("UICorner", toggleKnob).CornerRadius = UDim.new(1, 0)
+	local state = default or false
+	local function updateVisuals(isInstant)
+		local pos = state and UDim2.new(1, -25, 0.5, -11) or UDim2.new(0, 3, 0.5, -11)
+		local knobColor = state and Accent or TextGray
+		local bgColor = state and AccentDark or BG
+		local tInfo = isInstant and TweenInfo.new(0) or TweenInfo.new(0.15, Enum.EasingStyle.Linear)
+		TweenService:Create(toggleKnob, tInfo, {Position = pos, BackgroundColor3 = knobColor}):Play()
+		TweenService:Create(toggleBtn, tInfo, {BackgroundColor3 = bgColor}):Play()
+	end
+	toggleBtn.MouseButton1Click:Connect(function()
+		state = not state
+		updateVisuals()
+		if callback then callback(state) end
+	end)
+	updateVisuals(true)
+	return container, toggleBtn
+end
+
+local function CreateSlider(parent, text, min, max, default, step, callback)
+	local container = Instance.new("Frame")
+	container.Size = UDim2.new(1, 0, 0, 75)
+	container.BackgroundTransparency = 1
+	container.Parent = parent
+	local label = Instance.new("TextLabel")
+	label.Name = "Label"
+	label.Text = text
+	label.Size = UDim2.new(1, 0, 0, 22)
+	label.BackgroundTransparency = 1
+	label.TextColor3 = TextC
+	label.TextSize = 19
+	label.Font = Enum.Font.Gotham
+	label.TextXAlignment = Enum.TextXAlignment.Left
+	label.Parent = container
+	local valueLabel = Instance.new("TextLabel")
+	valueLabel.Name = "ValueLabel"
+	valueLabel.Size = UDim2.new(1, 0, 0, 22)
+	valueLabel.BackgroundTransparency = 1
+	valueLabel.TextColor3 = TextGray
+	valueLabel.TextSize = 17
+	valueLabel.Font = Enum.Font.GothamBold
+	valueLabel.TextXAlignment = Enum.TextXAlignment.Right
+	valueLabel.Parent = container
+	local track = Instance.new("Frame")
+	track.Name = "Track"
+	track.Size = UDim2.new(1, 0, 0, 14)
+	track.Position = UDim2.new(0, 0, 0, 38)
+	track.BackgroundColor3 = BG
+	track.ClipsDescendants = true
+	track.Parent = container
+	Instance.new("UICorner", track).CornerRadius = UDim.new(0, 7)
+	local progress = Instance.new("Frame")
+	progress.Name = "Progress"
+	progress.Size = UDim2.new(0.5, 0, 1, 0)
+	progress.BackgroundColor3 = Accent
+	progress.BorderSizePixel = 0
+	progress.Parent = track
+	Instance.new("UICorner", progress).CornerRadius = UDim.new(0, 7)
+	local accentMark = Instance.new("Frame")
+	accentMark.Name = "AccentMark"
+	accentMark.Size = UDim2.new(0, 26, 0, 26)
+	accentMark.Position = UDim2.new(1, -13, 0.5, -13)
+	accentMark.BackgroundColor3 = Accent
+	accentMark.BorderSizePixel = 0
+	accentMark.Parent = progress
+	Instance.new("UICorner", accentMark).CornerRadius = UDim.new(1, 0)
+	local dragger = Instance.new("TextButton")
+	dragger.Size = UDim2.new(1, 0, 1, 30)
+	dragger.Position = UDim2.new(0, 0, 0, -8)
+	dragger.BackgroundTransparency = 1
+	dragger.Text = ""
+	dragger.Parent = track
+	local currentValue = default
+	local isDragging = false
+	local function updateValue(percent, isInstant)
+		local rawValue = min + (max - min) * percent
+		local steppedValue = math.floor(rawValue / step + 0.5) * step
+		currentValue = math.clamp(steppedValue, min, max)
+		local newPercent = (currentValue - min) / (max - min)
+		valueLabel.Text = tostring(currentValue)
+		local tInfo = isInstant and TweenInfo.new(0) or TweenInfo.new(0.05)
+		TweenService:Create(progress, tInfo, {Size = UDim2.new(newPercent, 0, 1, 0)}):Play()
+		if callback then callback(currentValue) end
+	end
+	dragger.InputBegan:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 then
+			isDragging = true
+			local percent = (input.Position.X - track.AbsolutePosition.X) / track.AbsoluteSize.X
+			updateValue(percent)
+		end
+	end)
+	UIS.InputChanged:Connect(function(input)
+		if isDragging and input.UserInputType == Enum.UserInputType.MouseMovement then
+			local percent = (input.Position.X - track.AbsolutePosition.X) / track.AbsoluteSize.X
+			updateValue(percent)
+		end
+	end)
+	UIS.InputEnded:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 then
+			isDragging = false
+		end
+	end)
+	dragger.MouseEnter:Connect(function() TweenService:Create(accentMark, TweenInfo.new(0.15), {Size = UDim2.new(0, 30, 0, 30), BackgroundColor3 = Color3.fromRGB(255, 255, 255)}):Play() end)
+	dragger.MouseLeave:Connect(function() if not isDragging then TweenService:Create(accentMark, TweenInfo.new(0.15), {Size = UDim2.new(0, 26, 0, 26), BackgroundColor3 = Accent}):Play() end end)
+	updateValue((default - min) / (max - min), true)
+	return container
+end
+
+local function CreateDropdown(parent, text, options, default, callback)
+    local container = Instance.new("Frame")
+    container.Size = UDim2.new(1, 0, 0, 40)
+    container.BackgroundTransparency = 1
+    container.Parent = parent
+    local label = Instance.new("TextLabel")
+    label.Text = text
+    label.Size = UDim2.new(0.7, -10, 1, 0)
+    label.BackgroundTransparency = 1
+    label.TextColor3 = TextC
+    label.TextSize = 18
+    label.Font = Enum.Font.Gotham
+    label.TextXAlignment = Enum.TextXAlignment.Left
+    label.Parent = container
+    
+    local currentOption = default
+    if #options == 0 then currentOption = "N/A" end 
+    
+    local dropdownBtn = Instance.new("TextButton")
+    dropdownBtn.Name = "Dropdown"
+    dropdownBtn.Size = UDim2.new(0.3, 0, 0, 28)
+    dropdownBtn.Position = UDim2.new(0.7, 0, 0.5, -14)
+    dropdownBtn.BackgroundColor3 = AccentDark
+    dropdownBtn.TextColor3 = TextC
+    dropdownBtn.Text = currentOption
+    dropdownBtn.TextSize = 16
+    dropdownBtn.Font = Enum.Font.GothamBold
+    dropdownBtn.AutoButtonColor = false
+    dropdownBtn.Parent = container
+    Instance.new("UICorner", dropdownBtn).CornerRadius = UDim.new(0, 6)
+    
+    local optionFrame = Instance.new("Frame")
+    optionFrame.Size = UDim2.new(1, 0, 0, #options * 25)
+    optionFrame.Position = UDim2.new(0, 0, 0, 28)
+    optionFrame.BackgroundColor3 = BG
+    optionFrame.Visible = false
+    optionFrame.ZIndex = 4
+    optionFrame.Parent = dropdownBtn
+    
+    local listLayout = Instance.new("UIListLayout", optionFrame)
+    listLayout.FillDirection = Enum.FillDirection.Vertical
+    listLayout.Padding = UDim.new(0, 0)
+    
+    for i, option in ipairs(options) do
+        local optBtn = Instance.new("TextButton")
+        optBtn.Size = UDim2.new(1, 0, 0, 25)
+        optBtn.BackgroundColor3 = BG
+        optBtn.TextColor3 = TextGray
+        optBtn.Text = option
+        optBtn.TextSize = 16
+        optBtn.Font = Enum.Font.Gotham
+        optBtn.Parent = optionFrame
+        optBtn.MouseButton1Click:Connect(function()
+            currentOption = option
+            dropdownBtn.Text = option
+            optionFrame.Visible = false
+            if callback then callback(option) end
+        end)
+        optBtn.MouseEnter:Connect(function() TweenService:Create(optBtn, TweenInfo.new(0.1), {BackgroundColor3 = AccentDark}):Play() end)
+        optBtn.MouseLeave:Connect(function() TweenService:Create(optBtn, TweenInfo.new(0.1), {BackgroundColor3 = BG}):Play() end)
+    end
+    
+    dropdownBtn.MouseButton1Click:Connect(function()
+        optionFrame.Visible = not optionFrame.Visible
+    end)
+    return container
+end
+
+local function CreateSeparator(parent)
+	local line = Instance.new("Frame")
+	line.Size = UDim2.new(1, 0, 0, 1)
+	line.BackgroundColor3 = BG
+	line.BorderSizePixel = 0
+	line.Parent = parent
+	return line
+end
+
+-- =================================================================
+-- 	CORE GUI CREATION 
+-- =================================================================
+
+local function InitializeMainHub()
+    local PlayerGui = player:WaitForChild("PlayerGui")
+    MainGui.Parent = PlayerGui
+    MainGui.ResetOnSpawn = false
+    MainGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+
+    -- MAIN FRAME (Size: 400x600)
+    Main.Name = "Main"
+    Main.Size = UDim2.new(0, 400, 0, 600)
+    Main.Position = UDim2.new(0.5, -200, 0.5, -300)
+    Main.BackgroundColor3 = PanelCol
+    Main.Active = false
+    Main.Draggable = true 
+    Main.Parent = MainGui
+    Main.Visible = false
+    Main.ClipsDescendants = true
+    Instance.new("UICorner", Main).CornerRadius = UDim.new(0, 8)
+
+    local stroke = Instance.new("UIStroke", Main)
+    stroke.Color = Accent
+    stroke.Thickness = 2
+    stroke.Transparency = 0.5
+
+    local Header = Instance.new("Frame")
+    Header.Size = UDim2.new(1, 0, 0, 40)
+    Header.BackgroundColor3 = BG
+    Header.Parent = Main
+
+    local Title = Instance.new("TextLabel")
+    Title.Size = UDim2.new(1, -50, 1, 0)
+    Title.Position = UDim2.new(0, 15, 0, 0)
+    Title.BackgroundTransparency = 1
+    Title.TextColor3 = TextC
+    Title.Text = "Max's Hub"
+    Title.Font = Enum.Font.GothamBold
+    Title.TextSize = 20
+    Title.TextXAlignment = Enum.TextXAlignment.Left
+    Title.Parent = Header
+
+    -- X BUTTON (Calls ClearEverything)
+    local X = Instance.new("TextButton")
+    X.Text = "X"
+    X.Size = UDim2.new(0, 30, 0, 30)
+    X.Position = UDim2.new(1, -35, 0.5, -15)
+    X.BackgroundColor3 = PanelCol
+    X.TextColor3 = TextGray
+    X.Font = Enum.Font.GothamBold
+    X.TextSize = 16
+    X.Parent = Header
+    Instance.new("UICorner", X).CornerRadius = UDim.new(0, 6)
+    X.MouseButton1Click:Connect(ClearEverything)
+    X.MouseEnter:Connect(function() TweenService:Create(X, TweenInfo.new(0.1), {BackgroundColor3 = Red, TextColor3 = TextC}):Play() end)
+    X.MouseLeave:Connect(function() TweenService:Create(X, TweenInfo.new(0.1), {BackgroundColor3 = PanelCol, TextColor3 = TextGray}):Play() end)
+
+    -- TAB CONTAINER
+    TabContainer.Name = "TabContainer"
+    TabContainer.Size = UDim2.new(1, -20, 0, 40)
+    TabContainer.Position = UDim2.new(0, 10, 0, 50) 
+    TabContainer.BackgroundTransparency = 1
+    TabContainer.Parent = Main
+    TabContainer.ZIndex = 2
+    TabContainer.Active = false
+    TabContainer.ClipsDescendants = false
+    local tabLayout = Instance.new("UIListLayout", TabContainer)
+    tabLayout.FillDirection = Enum.FillDirection.Horizontal
+    tabLayout.Padding = UDim.new(0, 5)
+    tabLayout.HorizontalAlignment = Enum.HorizontalAlignment.Center
+
+    -- CONTENT CONTAINER
+    ContentContainer.Name = "ContentContainer"
+    ContentContainer.Size = UDim2.new(1, -20, 1, -100)
+    ContentContainer.Position = UDim2.new(0, 10, 0, 100)
+    ContentContainer.BackgroundTransparency = 1
+    ContentContainer.ClipsDescendants = true
+    ContentContainer.Parent = Main
+    ContentContainer.Active = false
+
+    -- PAGES
+    AimPage.Name = "AimPage"
+    AimPage.Size = UDim2.new(1, 0, 1, 0); AimPage.BackgroundTransparency = 1; AimPage.Parent = ContentContainer; AimPage.Active = false
+    local aimLayout = Instance.new("UIListLayout", AimPage); aimLayout.Padding = UDim.new(0, 15); aimLayout.HorizontalAlignment = Enum.HorizontalAlignment.Left; aimLayout.VerticalAlignment = Enum.VerticalAlignment.Top; aimLayout.FillDirection = Enum.FillDirection.Vertical
+
+    VisualsPage.Name = "VisualsPage"
+    VisualsPage.Size = UDim2.new(1, 0, 1, 0)
+    VisualsPage.BackgroundTransparency = 1
+    VisualsPage.Parent = ContentContainer
+    VisualsPage.Position = UDim2.new(1, 0, 0, 0)
+    VisualsPage.Visible = false
+    VisualsPage.Active = false
+    local visualsLayout = Instance.new("UIListLayout", VisualsPage)
+    visualsLayout.Padding = UDim.new(0, 15)
+    visualsLayout.HorizontalAlignment = Enum.HorizontalAlignment.Left
+    visualsLayout.VerticalAlignment = Enum.VerticalAlignment.Top
+    visualsLayout.FillDirection = Enum.FillDirection.Vertical
+
+    PlayerPage.Name = "PlayerPage"
+    PlayerPage.Size = UDim2.new(1, 0, 1, 0)
+    PlayerPage.BackgroundTransparency = 1
+    PlayerPage.Parent = ContentContainer
+    PlayerPage.Position = UDim2.new(1, 0, 0, 0)
+    PlayerPage.Visible = false
+    PlayerPage.Active = false
+    local playerLayout = Instance.new("UIListLayout", PlayerPage)
+    playerLayout.Padding = UDim.new(0, 15)
+    playerLayout.HorizontalAlignment = Enum.HorizontalAlignment.Left
+    playerLayout.VerticalAlignment = Enum.VerticalAlignment.Top
+    playerLayout.FillDirection = Enum.FillDirection.Vertical
+
+    -- Tab Button Creation
+    Tabs.AIM = {Button = CreateTabButton("AIM"), Page = AimPage, Index = 1}
+    Tabs.VISUALS = {Button = CreateTabButton("VISUALS"), Page = VisualsPage, Index = 2}
+    Tabs.PLAYER = {Button = CreateTabButton("PLAYER"), Page = PlayerPage, Index = 3}
+
+    Tabs.AIM.Button.BackgroundColor3 = Accent
+    Tabs.AIM.Button.TextColor3 = TextC
+
+    --- GUI ELEMENT POPULATION ---
+
+    --- AIM PAGE ---
+    CreateToggle(AimPage, "Enable Aimbot", AimbotEnabled, function(state) AimbotEnabled = state end)
+    CreateToggle(AimPage, "Enable Wall Check", WallCheckEnabled, function(state) WallCheckEnabled = state end)
+    CreateToggle(AimPage, "Enable Auto Fire (Trigger)", TriggerBotEnabled, function(state) TriggerBotEnabled = state end)
+    CreateToggle(AimPage, "Hold Right-Click to Aim", true, function(state) end)
+    CreateSeparator(AimPage)
+    CreateDropdown(AimPage, "Target Part", {"Head", "Torso", "HumanoidRootPart"}, TargetPart, function(option) TargetPart = option end)
+    CreateSeparator(AimPage)
+    CreateSlider(AimPage, "Aimbot Strength", 1, 5, 3, 1, function(value) SensitiveSpeed = SpeedValues[value] end)
+    CreateSeparator(AimPage)
+    CreateSlider(AimPage, "FOV Radius", 30, 360, FOV, 10, function(value) FOV = value end)
+    CreateSeparator(AimPage)
+    local infoAim = Instance.new("TextLabel")
+    infoAim.Size = UDim2.new(1,0,0,30)
+    infoAim.BackgroundTransparency = 1
+    infoAim.TextColor3 = TextGray
+    infoAim.TextWrapped = true
+    infoAim.TextSize = 14
+    infoAim.Font = Enum.Font.Gotham
+    infoAim.Text = "Press LeftShift to hide/show the menu."
+    infoAim.Parent = AimPage
+
+    --- VISUALS PAGE ---
+    CreateToggle(VisualsPage, "Enable Highlight ESP", ESPEnabled, function(state) ESPEnabled = state end)
+    CreateToggle(VisualsPage, "Enable Weapon ESP", WeaponESPEnabled, function(state) 
+        WeaponESPEnabled = state 
+        if not state then
+            for _,gui in pairs(WeaponGUIs) do if gui and gui.Parent then gui:Destroy() end end
+            table.clear(WeaponGUIs)
+        end
+    end)
+    CreateSeparator(VisualsPage)
+    local infoVisual = Instance.new("TextLabel")
+    infoVisual.Size = UDim2.new(1,0,0,30)
+    infoVisual.BackgroundTransparency = 1
+    infoVisual.TextColor3 = TextGray
+    infoVisual.TextWrapped = true
+    infoVisual.TextSize = 14
+    infoVisual.Font = Enum.Font.Gotham
+    infoVisual.Text = "Highlight ESP outlines the entire enemy character model."
+    infoVisual.Parent = VisualsPage
+    
+    --- PLAYER PAGE ---
+    CreateSlider(PlayerPage, "Walk Speed", 16, 100, CustomSpeed, 4, function(value)
+        CustomSpeed = value
+        if player.Character and player.Character:FindFirstChild("Humanoid") then
+            player.Character.Humanoid.WalkSpeed = (CustomSpeed > 16) and 0.001 or 16
+        end
+    end)
+    CreateSeparator(PlayerPage)
+    CreateToggle(PlayerPage, "Enable No Clip", NoClipEnabled, function(state)
+        NoClipEnabled = state
+        SetCollisions(state)
+    end)
+    CreateSeparator(PlayerPage)
+    CreateToggle(PlayerPage, "Enable Flight", FlightEnabled, function(state)
+        FlightEnabled = state
+        if player.Character and player.Character:FindFirstChild("HumanoidRootPart") then
+            if isFlying == false and state == true then
+                isFlying = true
+                player.Character.Humanoid.PlatformStand = true
+                player.Character.HumanoidRootPart.Anchored = false
+                flyVector = player.Character.HumanoidRootPart.Position
+            elseif isFlying == true and state == false then
+                isFlying = false
+                player.Character.Humanoid.PlatformStand = false
+                player.Character.HumanoidRootPart.Anchored = false
+                flyVector = nil
+                if flyTween then flyTween:Cancel() end
+            end
+        end
+    end)
+    CreateSeparator(PlayerPage)
+    CreateSlider(PlayerPage, "Fly Speed", 10, 200, FlySpeed, 10, function(value) FlySpeed = value end)
+    CreateSeparator(PlayerPage)
+    local infoPlayer = Instance.new("TextLabel")
+    infoPlayer.Size = UDim2.new(1,0,0,30)
+    infoPlayer.BackgroundTransparency = 1
+    infoPlayer.TextColor3 = TextGray
+    infoPlayer.TextWrapped = true
+    infoPlayer.TextSize = 14
+    infoPlayer.Font = Enum.Font.Gotham
+    infoPlayer.Text = "Use WASD to move while flying."
+    infoPlayer.Parent = PlayerPage
+
+    -- CharacterAdded connection
+    player.CharacterAdded:Connect(function(character)
+        if Main and not Main.Visible then
+            Main.Active = false
+            Main.Draggable = false
+        end
+
+        if NoClipEnabled then
+            task.wait(0.2)
+            SetCollisions(true)
+        end
+
+        if character:FindFirstChild("Humanoid") then
+            character.Humanoid.WalkSpeed = (CustomSpeed > 16) and 0.001 or 16
+        end
+
+        if FlightEnabled and character:FindFirstChild("HumanoidRootPart") then
+            isFlying = true
+            character.Humanoid.PlatformStand = true
+            character.HumanoidRootPart.Anchored = false
+            flyVector = character.HumanoidRootPart.Position
+        end
+    end)
+    
+    -- Initial WalkSpeed setup
+    if player.Character and player.Character:FindFirstChild("Humanoid") then
+        player.Character.Humanoid.WalkSpeed = (CustomSpeed > 16) and 0.001 or 16
+    end
+end
+
+-- =================================================================
+-- 	CORE LOGIC (Input Bypass)
+-- =================================================================
+
+-- Universal Input Began listener
+UIS.InputBegan:Connect(function(input, gameProcessedEvent)
+    if input.UserInputType == Enum.UserInputType.MouseButton1 and Main.Visible then
+        local target = input.Target
+        -- Only check buttons that are actual tab buttons
+        if target:IsA("TextButton") and Tabs[target.Name] then
+            clickBeganButton = target
+            clickDownPosition = Vector2.new(input.Position.X, input.Position.Y)
+            -- Prevent drag bug: set draggable temporarily to false
+            Main.Draggable = false
+        end
+    end
+end)
+
+-- Universal Input Ended listener
+UIS.InputEnded:Connect(function(input)
+    -- Re-enable dragging if it was disabled by a potential button press
+    if not Main.Draggable and Main.Visible then
+        Main.Draggable = true
+    end
+
+    if input.UserInputType == Enum.UserInputType.MouseButton1 and clickBeganButton then
+        local releasePos = Vector2.new(input.Position.X, input.Position.Y)
+        local buttonAbsPos = clickBeganButton.AbsolutePosition
+        local buttonAbsSize = clickBeganButton.AbsoluteSize
+        
+        -- Check if the release position is within the button's absolute bounding box
+        if releasePos.X >= buttonAbsPos.X and 
+           releasePos.X <= buttonAbsPos.X + buttonAbsSize.X and
+           releasePos.Y >= buttonAbsPos.Y and 
+           releasePos.Y <= buttonAbsPos.Y + buttonAbsSize.Y then
+            
+            -- Check if the click distance was minimal (i.e., not a drag)
+            if (releasePos - clickDownPosition).Magnitude < 10 then
+                -- SUCCESSFUL CLICK BYPASS
+                -- IMPORTANT: Pass the Tabs table here!
+                DetectClickBypass(Tabs, clickBeganButton)()
+            end
+        end
+        clickBeganButton = nil
+        clickDownPosition = nil
+    end
+end)
+
+-- =================================================================
+-- 	CORE LOGIC (Other Loops)
+-- =================================================================
+
+-- DRAWING CIRCLE 
+Draw.Thickness = 2
+Draw.Radius = FOV
+Draw.Filled = false
+Draw.Color = Accent
+Draw.Visible = AimbotEnabled
+
+-- AIM KEY DETECTION
+UIS.InputBegan:Connect(function(input)
+	if input.UserInputType == Enum.UserInputType.MouseButton2 then
+		AimKeyHeld = true
+	end
+end)
+UIS.InputEnded:Connect(function(input)
+	if input.UserInputType == Enum.UserInputType.MouseButton2 then
+		AimKeyHeld = false
+        isFiringScheduled = false
+	end
+end)
+
+-- WALL CHECK FUNCTION
+local function IsTargetVisible(targetPart, targetCharacter)
+    if not WallCheckEnabled then
+        return true
+    end
+
+    local character = player.Character
+    if not character or not character:FindFirstChild("Head") then 
+        return true
+    end
+
+    local origin = character.Head.Position
+    local direction = targetPart.Position - origin
+    local distance = direction.Magnitude
+    local unitDirection = direction.unit
+
+    local raycastParams = RaycastParams.new()
+    raycastParams.FilterType = Enum.RaycastFilterType.Exclude
+    raycastParams.FilterDescendantsInstances = {character} 
+
+    local result = Workspace:Raycast(origin, unitDirection * distance, raycastParams)
+
+    if not result then
+        return true
+    end
+
+    local hitModel = result.Instance:FindFirstAncestorOfClass("Model")
+    if hitModel == targetCharacter then
+        return true
+    end
+
+    return false
+end
+
+-- RENDERSTEPPED LOOP (Aimbot and WalkSpeed overrides)
+RunService.RenderStepped:Connect(function(dt)
+
+    -- WALK SPEED VELOCITY BYPASS 
+    local char = player.Character
+    if char and char:FindFirstChild("HumanoidRootPart") and char:FindFirstChild("Humanoid") and not isFlying and CustomSpeed >= 16 then 
+        local humanoid = char.Humanoid
+        local root = char.HumanoidRootPart
+        
+        local currentVelocity = root.Velocity
+        local horizontalVelocity = Vector3.new(currentVelocity.X, 0, currentVelocity.Z)
+        local horizontalMagnitude = horizontalVelocity.Magnitude
+        local horizontalDirection = horizontalVelocity.Unit
+        
+        local isMoving = humanoid.MoveDirection.Magnitude > 0
+        
+        if CustomSpeed > 16 then
+            if isMoving then
+                humanoid.WalkSpeed = 0.001 
+                local moveVector = humanoid.MoveDirection.Unit * CustomSpeed
+                root.Velocity = Vector3.new(moveVector.X, currentVelocity.Y, moveVector.Z)
+            else
+                humanoid.WalkSpeed = 16 
+                
+                if horizontalMagnitude > 16 + SpeedBuffer then
+                    if horizontalMagnitude > 0.1 then 
+                        local conservedVector = horizontalDirection * horizontalMagnitude
+                        root.Velocity = Vector3.new(conservedVector.X, currentVelocity.Y, conservedVector.Z)
+                    end
+                    
+                elseif horizontalMagnitude > DAMPING_FACTOR then
+                    
+                    local dampedVector = horizontalVelocity * DAMPING_FACTOR 
+                    root.Velocity = Vector3.new(dampedVector.X, currentVelocity.Y, dampedVector.Z)
+                
+                else
+                    root.Velocity = Vector3.new(0, currentVelocity.Y, 0)
+                end
+            end
+        else
+            humanoid.WalkSpeed = 16
+        end
+        
+    elseif char and char:FindFirstChild("Humanoid") then
+        char.Humanoid.WalkSpeed = 16
+    end
+    
+    -- AIMBOT LOGIC
+    local targetFound = false
+	if AimbotEnabled then
+		if Main.Visible and currentTab ~= "AIM" then
+			Draw.Visible = false
+		else
+			Draw.Visible = true
+		end
+		Draw.Radius = FOV
+		Draw.Position = Vector2.new(Camera.ViewportSize.X/2, Camera.ViewportSize.Y/2)
+		
+        if AimKeyHeld then
+			local closest = nil
+			local closestDist = FOV
+			local closestCharacter = nil
+
+			for _,plr in pairs(Players:GetPlayers()) do
+				if plr ~= player and plr.Character and plr.Character.Humanoid.Health > 0 then 
+                    local char = plr.Character
+                    local targetPart = nil
+                    if TargetPart == "Torso" then
+                        targetPart = char:FindFirstChild("UpperTorso") or char:FindFirstChild("Torso") or char:FindFirstChild("LowerTorso")
+                    else
+                        targetPart = char:FindFirstChild(TargetPart)
+                    end
+					if targetPart and targetPart:IsA("BasePart") then
+                        if IsTargetVisible(targetPart, char) then 
+                            local pos, vis = Camera:WorldToViewportPoint(targetPart.Position)
+                            if vis then
+                                local dist = (Vector2.new(pos.X,pos.Y)-Vector2.new(Camera.ViewportSize.X/2,Camera.ViewportSize.Y/2)).Magnitude
+                                if dist < closestDist then
+                                    closestDist = dist
+                                    closest = targetPart
+                                    closestCharacter = char
+                                end
+                            end
+                        end
+					end
+				end
+			end
+			
+            if closest then
+                targetFound = true
+				local pos, _ = Camera:WorldToViewportPoint(closest.Position)
+				local deltaX = (pos.X - Camera.ViewportSize.X/2) * SensitiveSpeed
+				local deltaY = (pos.Y - Camera.ViewportSize.Y/2) * SensitiveSpeed
+				mousemoverel(deltaX, deltaY)
+			end
+		end
+	else
+		Draw.Visible = false
+	end
+
+    -- TRIGGER BOT FIRING LOGIC (Conditional Delay)
+    if not isFiringScheduled and targetFound and AimKeyHeld and AimbotEnabled and TriggerBotEnabled then
+        isFiringScheduled = true
+        task.spawn(function()
+            local delayTime = IsSniperEquipped() and SNIPER_DELAY or 0.01
+            task.wait(delayTime) 
+            
+            if AimKeyHeld and AimbotEnabled and TriggerBotEnabled and targetFound then
+                mouse1click() 
+            end
+            isFiringScheduled = false
+        end)
+    end
+
+    -- ESP & WEAPON ESP LOGIC
+    
+    -- Cleanup non-existent ESPs
+    for char, gui in pairs(WeaponGUIs) do
+        if not char.Parent or (char:FindFirstChild("Humanoid") and char.Humanoid.Health <= 0) then
+            if gui and gui.Parent then 
+                gui:Destroy() 
+            end
+            WeaponGUIs[char] = nil
+        end
+    end
+    
+    -- Toggle Highlight ESP
+    if not ESPEnabled then
+        for _,v in ipairs(ESPHighlights) do 
+            if v and v.Parent then 
+                v:Destroy() 
+            end
+        end
+        table.clear(ESPHighlights)
+    end
+
+    -- Process all players
+    for _,plr in pairs(Players:GetPlayers()) do
+        if plr ~= player and plr.Character and plr.Character:FindFirstChild("Humanoid") and plr.Character.Humanoid.Health > 0 then
+            local character = plr.Character
+            
+            -- 1. Highlight ESP
+            if ESPEnabled then
+                if not ESPHighlights[character] then
+                    local highlight = Instance.new("Highlight")
+                    highlight.Adornee = character
+                    highlight.FillColor = ESPColor
+                    highlight.FillTransparency = 0.7
+                    highlight.OutlineColor = ESPColor
+                    highlight.OutlineTransparency = 0
+                    highlight.Parent = MainGui
+                    ESPHighlights[character] = highlight
+                end
+            else
+                if ESPHighlights[character] then
+                    ESPHighlights[character]:Destroy()
+                    ESPHighlights[character] = nil
+                end
+            end
+            
+            -- 2. Weapon ESP
+            if WeaponESPEnabled then
+                local tool = character:FindFirstChildOfClass("Tool")
+                local weaponName = (tool and tool.Name) or "Unarmed"
+                
+                local gui = WeaponGUIs[character] or CreateWeaponGui(character)
+                
+                if gui and gui:FindFirstChild("WeaponText") then
+                    gui.WeaponText.Text = weaponName
+                    gui.Enabled = true
+                end
+            else
+                if WeaponGUIs[character] then
+                    WeaponGUIs[character]:Destroy()
+                    WeaponGUIs[character] = nil
+                end
+            end
+
+        end 
+    end 
+end) 
+
+-- HEARTBEAT LOOP
+RunService.Heartbeat:Connect(function()
+	if isFlying and player.Character and player.Character:FindFirstChild("HumanoidRootPart") then
+		local hRoot = player.Character.HumanoidRootPart
+		if player.Character.Humanoid.PlatformStand == false then player.Character.Humanoid.PlatformStand = true end
+        if hRoot.Anchored == true then hRoot.Anchored = false end
+		local function GetMovementVector(camera)
+            local moveVector = Vector3.new()
+            if UIS:IsKeyDown(Enum.KeyCode.W) then moveVector = moveVector + camera.CFrame.lookVector end
+            if UIS:IsKeyDown(Enum.KeyCode.S) then moveVector = moveVector - camera.CFrame.lookVector end
+            if UIS:IsKeyDown(Enum.KeyCode.A) then moveVector = moveVector - camera.CFrame.rightVector end
+            if UIS:IsKeyDown(Enum.KeyCode.D) then moveVector = moveVector + camera.CFrame.rightVector end
+            if UIS:IsKeyDown(Enum.KeyCode.Space) then moveVector = moveVector + Vector3.new(0, 1, 0) end
+            if UIS:IsKeyDown(Enum.KeyCode.LeftControl) or UIS:IsKeyDown(Enum.KeyCode.E) then moveVector = moveVector - Vector3.new(0, 1, 0) end
+            return moveVector.unit
+        end
+		local moveVector = GetMovementVector(Camera)
+		if moveVector.Magnitude > 0 then
+			flyVector = flyVector + moveVector * FlySpeed * RunService.Heartbeat:Wait()
+		end
+		local tInfo = TweenInfo.new(0.1, Enum.EasingStyle.Linear)
+		flyTween = TweenService:Create(hRoot, tInfo, {CFrame = CFrame.new(flyVector)}):Play()
+	elseif not isFlying and player.Character and player.Character:FindFirstChild("Humanoid") then
+		player.Character.Humanoid.PlatformStand = false
+		player.Character.HumanoidRootPart.Anchored = false
+	end
+end)
+
+-- TOGGLE GUI VISIBILITY
+UIS.InputBegan:Connect(function(i)
+	if i.KeyCode == Enum.KeyCode.LeftShift then
+		if KeyGui.Parent == nil and Main.Parent == MainGui then
+			Main.Visible = not Main.Visible
+            if Main.Visible then
+                Main.Active = true
+                Main.Draggable = true
+            else
+                Main.Active = false
+                Main.Draggable = false
+            end
+            
+			if AimbotEnabled and not Main.Visible then
+				Draw.Visible = true
+			elseif Main.Visible then
+                if currentTab == "AIM" then
+                    Draw.Visible = AimbotEnabled
+                else
+                    Draw.Visible = false
+                end
+			end
+		end
+	end
+end)
+
+-- =================================================================
+-- 	KEY SYSTEM & INTRO ANIMATIONS
+-- =================================================================
+
+local function AnimateHubIn()
+    InitializeMainHub()
+	Main.Visible = true
+    Main.Active = true 
+    Main.Draggable = true 
+	Main.BackgroundTransparency = 1
+	TweenService:Create(Main, TweenInfo.new(0.3, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
+		BackgroundTransparency = 0
+	}):Play()
+end
+
+local function Shake(element)
+	local originalPos = element.Position
+	for i = 1, 3 do
+		local offset = UDim2.new(0, math.random(-5, 5), 0, math.random(-2, 2))
+		TweenService:Create(element, TweenInfo.new(0.05), {Position = originalPos + offset}):Play()
+		task.wait(0.05)
+	end
+	TweenService:Create(element, TweenInfo.new(0.05), {Position = originalPos}):Play()
+}
+
+local PlayerGui = player:WaitForChild("PlayerGui")
+KeyGui.Parent = PlayerGui
+KeyGui.ResetOnSpawn = false
+KeyGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+
+local KeyFrame = Instance.new("Frame")
+KeyFrame.Size = UDim2.new(0, 300, 0, 180)
+KeyFrame.Position = UDim2.new(0.5, -150, 0.5, -90)
+KeyFrame.BackgroundColor3 = PanelCol
+KeyFrame.BackgroundTransparency = 0
+KeyFrame.Parent = KeyGui
+Instance.new("UICorner", KeyFrame).CornerRadius = UDim.new(0, 8)
+local keyStroke = Instance.new("UIStroke", KeyFrame)
+keyStroke.Color = Accent
+keyStroke.Thickness = 2
+keyStroke.Transparency = 0.5
+
+local KeyTitle = Instance.new("TextLabel")
+KeyTitle.Size = UDim2.new(1, 0, 0, 40)
+KeyTitle.BackgroundColor3 = BG
+KeyTitle.TextColor3 = TextC
+KeyTitle.Text = "Authentication Required"
+KeyTitle.Font = Enum.Font.GothamBold
+KeyTitle.TextSize = 20
+KeyTitle.Parent = KeyFrame
+Instance.new("UICorner", KeyTitle).CornerRadius = UDim.new(0, 8)
+
+local KeyStatus = Instance.new("TextLabel")
+KeyStatus.Size = UDim2.new(1, -20, 0, 20)
+KeyStatus.Position = UDim2.new(0, 10, 0, 50)
+KeyStatus.BackgroundTransparency = 1
+KeyStatus.TextColor3 = TextGray
+KeyStatus.Text = "Please enter the key"
+KeyStatus.Font = Enum.Font.Gotham
+KeyStatus.TextSize = 16
+KeyStatus.Parent = KeyFrame
+
+local KeyInput = Instance.new("TextBox")
+KeyInput.Size = UDim2.new(1, -20, 0, 40)
+KeyInput.Position = UDim2.new(0, 10, 0, 75)
+KeyInput.BackgroundColor3 = BG
+KeyInput.TextColor3 = TextC
+KeyInput.PlaceholderText = "Key..."
+KeyInput.Text = ""
+KeyInput.PlaceholderColor3 = TextGray
+KeyInput.ClearTextOnFocus = false
+KeyInput.Font = Enum.Font.Gotham
+KeyInput.TextSize = 18
+KeyInput.Parent = KeyFrame
+Instance.new("UICorner", KeyInput).CornerRadius = UDim.new(0, 6)
+KeyInput:CaptureFocus()
+
+local KeySubmit = Instance.new("TextButton")
+KeySubmit.Size = UDim2.new(1, -20, 0, 40)
+KeySubmit.Position = UDim2.new(0, 10, 0, 125)
+KeySubmit.BackgroundColor3 = Accent
+KeySubmit.TextColor3 = TextC
+KeySubmit.Text = "Unlock"
+KeySubmit.Font = Enum.Font.GothamBold
+KeySubmit.TextSize = 18
+KeySubmit.Parent = KeyFrame
+Instance.new("UICorner", KeySubmit).CornerRadius = UDim.new(0, 6)
+
+local function AttemptUnlock()
+    if string.lower(KeyInput.Text) == string.lower(CorrectKey) then
+        KeyStatus.TextColor3 = Color3.fromRGB(0, 255, 120)
+        KeyStatus.Text = "Access Granted"
+        TweenService:Create(KeyFrame, TweenInfo.new(0.3), {BackgroundTransparency = 1, Position = UDim2.new(0.5, -150, 0.45, -90)}):Play()
+        task.wait(0.3)
+        KeyGui:Destroy()
+        AnimateHubIn()
+    else
+        KeyStatus.TextColor3 = Red
+        KeyStatus.Text = "Invalid Key. Try again."
+        Shake(KeyFrame)
+        task.wait(1)
+        KeyStatus.TextColor3 = TextGray
+        KeyStatus.Text = "Please enter the key"
+    end
+end
+
+KeySubmit.MouseButton1Click:Connect(AttemptUnlock)
+KeyInput.FocusLost:Connect(function(enterPressed)
+    if enterPressed then
+        AttemptUnlock()
+    end
+end)
